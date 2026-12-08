@@ -1,0 +1,9 @@
+# Trained model files: these are created by the training container, not written by hand
+model/*.joblib
+model/*.tmp
+
+# Python / Jupyter clutter
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+venv/

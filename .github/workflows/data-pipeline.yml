@@ -58,6 +58,15 @@ jobs:
           sudo curl -sSL "https://s3.us-west-2.amazonaws.com/lightsailctl/latest/linux-amd64/lightsailctl" -o /usr/local/bin/lightsailctl
           sudo chmod +x /usr/local/bin/lightsailctl
 
+      - name: Wait until no other deployment is running
+        run: |
+          for i in $(seq 1 30); do
+            STATE=$(aws lightsail get-container-services --service-name $SERVICE --query 'containerServices[0].nextDeployment.state' --output text)
+            if [ "$STATE" != "ACTIVATING" ]; then break; fi
+            echo "Another deployment is still running, waiting..."
+            sleep 20
+          done
+
       - name: 8. Upload the image and deploy it
         run: |
           aws lightsail push-container-image --service-name $SERVICE --label spam-app --image spam-app:latest
@@ -74,7 +83,7 @@ jobs:
           for i in $(seq 1 30); do
             STATE=$(aws lightsail get-container-services --service-name $SERVICE --query 'containerServices[0].nextDeployment.state' --output text)
             echo "New version: $STATE"
-            if [ "$STATE" = "None" ]; then break; fi
+            if [ "$STATE" != "ACTIVATING" ]; then break; fi
             sleep 20
           done
 

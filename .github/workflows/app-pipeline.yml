@@ -1,0 +1,74 @@
+name: Pipeline 1 - Application
+
+on:
+  push:
+    branches: [main]
+
+env:
+  AWS_REGION: eu-west-1
+  BUCKET: spam-detector-velimir
+  SERVICE: spam-app
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Log in to AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download production model from S3
+        run: aws s3 cp s3://$BUCKET/production/model.joblib model/model.joblib
+
+      - name: Install dependencies
+        run: pip install -r app/requirements.txt pytest
+
+      - name: Run tests
+        run: python -m pytest
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Log in to AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download production model from S3
+        run: aws s3 cp s3://$BUCKET/production/model.joblib model/model.joblib
+
+      - name: Build the image
+        run: docker build -t spam-app -f app/Dockerfile .
+
+      - name: Install the Lightsail plugin
+        run: |
+          sudo curl -sSL "https://s3.us-west-2.amazonaws.com/lightsailctl/latest/linux-amd64/lightsailctl" -o /usr/local/bin/lightsailctl
+          sudo chmod +x /usr/local/bin/lightsailctl
+
+      - name: Upload the image to Lightsail
+        run: aws lightsail push-container-image --service-name $SERVICE --label spam-app --image spam-app:latest
+
+      - name: Deploy the new version
+        run: |
+          IMAGE=$(aws lightsail get-container-images --service-name $SERVICE --query 'containerImages[0].image' --output text)
+          echo "Deploying $IMAGE"
+          aws lightsail create-container-service-deployment --service-name $SERVICE \
+            --containers "{\"app\":{\"image\":\"$IMAGE\",\"ports\":{\"5000\":\"HTTP\"}}}" \
+            --public-endpoint '{"containerName":"app","containerPort":5000,"healthCheck":{"path":"/"}}'

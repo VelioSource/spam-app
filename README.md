@@ -41,7 +41,7 @@ docker run --rm -v "${PWD}/data:/app/data" -v "${PWD}/model:/app/model" spam-tra
 
 **2. Start the web app**
 ```powershell
-docker build -t spam-app ./app
+docker build -t spam-app -f app/Dockerfile .
 docker run -d --name spam-app -p 5000:5000 -v "${PWD}/model:/app/model:ro" spam-app
 ```
 Open http://localhost:5000

@@ -1,0 +1,4 @@
+.git
+data
+*.ipynb
+.ipynb_checkpoints

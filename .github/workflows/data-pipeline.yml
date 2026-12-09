@@ -1,0 +1,89 @@
+name: Pipeline 2 - Data
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+env:
+  AWS_REGION: eu-west-1
+  BUCKET: spam-detector-velimir
+  SERVICE: spam-app
+  MIN_F1: "0.90"
+
+jobs:
+  retrain-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Log in to AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: 1. Extract the data from S3
+        run: aws s3 cp s3://$BUCKET/data/spam.csv data/spam.csv
+
+      - name: 2. Prepare the data
+        run: |
+          pip install pandas==2.2.3
+          python training/prepare.py
+
+      - name: 3. Retrain the model
+        run: |
+          docker build -t spam-training ./training
+          docker run --rm -e DATA_PATH=data/prepared.csv \
+            -v "$PWD/data:/app/data" -v "$PWD/model:/app/model" spam-training
+
+      - name: 4. Evaluate the model
+        run: python training/evaluate.py
+
+      - name: 5. Save it as the new production model
+        run: aws s3 cp model/model.joblib s3://$BUCKET/production/model.joblib
+
+      - name: 6. Build the app image with the new model
+        run: docker build -t spam-app -f app/Dockerfile .
+
+      - name: 7. Install the Lightsail plugin
+        run: |
+          sudo curl -sSL "https://s3.us-west-2.amazonaws.com/lightsailctl/latest/linux-amd64/lightsailctl" -o /usr/local/bin/lightsailctl
+          sudo chmod +x /usr/local/bin/lightsailctl
+
+      - name: 8. Upload the image and deploy it
+        run: |
+          aws lightsail push-container-image --service-name $SERVICE --label spam-app --image spam-app:latest
+          IMAGE=$(aws lightsail get-container-images --service-name $SERVICE --query 'containerImages[0].image' --output text)
+          echo "Deploying $IMAGE"
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
+          aws lightsail create-container-service-deployment --service-name $SERVICE \
+            --containers "{\"app\":{\"image\":\"$IMAGE\",\"ports\":{\"5000\":\"HTTP\"}}}" \
+            --public-endpoint '{"containerName":"app","containerPort":5000,"healthCheck":{"path":"/"}}'
+
+      - name: 9. Check the deployment
+        run: |
+          echo "Waiting for Lightsail to finish the deployment..."
+          for i in $(seq 1 30); do
+            STATE=$(aws lightsail get-container-services --service-name $SERVICE --query 'containerServices[0].nextDeployment.state' --output text)
+            echo "New version: $STATE"
+            if [ "$STATE" = "None" ]; then break; fi
+            sleep 20
+          done
+
+          CURRENT=$(aws lightsail get-container-services --service-name $SERVICE --query 'containerServices[0].currentDeployment.containers.app.image' --output text)
+          echo "Running now: $CURRENT (expected: $IMAGE)"
+          if [ "$CURRENT" != "$IMAGE" ]; then echo "The new version is not running"; exit 1; fi
+
+          URL=$(aws lightsail get-container-services --service-name $SERVICE --query 'containerServices[0].url' --output text)
+          RESPONSE=$(curl -s -X POST "${URL%/}/api/predict" -H "Content-Type: application/json" \
+            -d '{"message": "WINNER! You won a free iPhone, call now to claim your prize"}')
+          echo "App answered: $RESPONSE"
+          echo "$RESPONSE" | grep -q '"Spam"'

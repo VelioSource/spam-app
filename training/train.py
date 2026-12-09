@@ -1,4 +1,5 @@
 import os
+import json
 import pandas as pd
 import joblib
 from sklearn.model_selection import train_test_split
@@ -6,7 +7,7 @@ from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.metrics import accuracy_score, f1_score
 
-# Paths (inside the container these folders are mounted from my PC)
+# Paths (inside the container these folders are mounted from your PC)
 DATA_PATH = os.getenv("DATA_PATH", "data/spam.csv")
 MODEL_PATH = os.getenv("MODEL_PATH", "model/model.joblib")
 
@@ -33,8 +34,10 @@ model.fit(X_train_count, y_train)
 
 # Evaluate
 y_pred = model.predict(X_test_count)
-print("Accuracy:", accuracy_score(y_test, y_pred))
-print("F1 (spam):", f1_score(y_test, y_pred))
+accuracy = accuracy_score(y_test, y_pred)
+f1 = f1_score(y_test, y_pred)
+print("Accuracy:", accuracy)
+print("F1 (spam):", f1)
 
 # Save: first to a temporary file, then rename it.
 # The rename happens in one step, so the app never reads a half-written file.
@@ -42,3 +45,7 @@ os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
 joblib.dump({"vectorizer": cv, "model": model}, MODEL_PATH + ".tmp")
 os.replace(MODEL_PATH + ".tmp", MODEL_PATH)
 print("Model saved to", MODEL_PATH)
+
+# Save the scores next to the model, so the pipeline can check them
+with open(os.path.join(os.path.dirname(MODEL_PATH), "metrics.json"), "w") as f:
+    json.dump({"accuracy": accuracy, "f1": f1}, f)
